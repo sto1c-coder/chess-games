@@ -1,0 +1,53 @@
+# Copies scipion1's recent chess.com games into this repo every night,
+# so the Opening Lab lesson builder can analyse them before the 6:00 lesson.
+# chess.com's public API needs no login; the job uses only the repo's own token.
+name: Sync chess.com games
+
+on:
+  schedule:
+    - cron: "47 23 * * *"
+  workflow_dispatch: {}      # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-chess-games
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PLAYER: scipion1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download this month's and last month's games
+        run: |
+          set -euo pipefail
+          UA="OpeningLab-sync/1.0 (github.com/${GITHUB_REPOSITORY})"
+          mkdir -p games
+          curl -fsS --retry 3 -A "$UA" "https://api.chess.com/pub/player/${PLAYER}/games/archives" -o /tmp/archives.json
+          n=2
+          if [ -z "$(ls games/*.json 2>/dev/null || true)" ]; then n=3; fi   # first run: last 3 months
+          for url in $(jq -r ".archives[-${n}:][]" /tmp/archives.json); do
+            ym=$(echo "$url" | awk -F/ '{print $(NF-1) "-" $NF}')
+            curl -fsS --retry 3 -A "$UA" "$url" \
+              | jq '.games | map({url, pgn, time_class, time_control, rated, rules, end_time, eco,
+                     white: {username: .white.username, rating: .white.rating, result: .white.result},
+                     black: {username: .black.username, rating: .black.rating, result: .black.result}})' \
+              > "games/${ym}.json"
+            echo "games/${ym}.json: $(jq length "games/${ym}.json") games"
+            sleep 1
+          done
+          date -u +%Y-%m-%dT%H:%M:%SZ > games/last_sync.txt
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add games
+          git commit -m "Sync chess.com games $(date -u +%F)" || echo "Nothing new"
+          git push
